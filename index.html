@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PCB Defect Detection — YOLOv8s</title>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --accent: #38bdf8; --text: #f1f5f9; --muted: #94a3b8; }
+    body { font-family: system-ui, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 32px; }
+    .container { max-width: 1100px; margin: 0 auto; }
+    h1 { margin-top: 0; font-size: 1.6rem; }
+    .controls { background: var(--card); padding: 20px; border-radius: 12px; display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
+    input[type="file"] { color: var(--muted); }
+    button { background: var(--accent); color: #0f172a; border: none; padding: 10px 20px; border-radius: 8px; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 24px; }
+    .panel { background: var(--card); padding: 16px; border-radius: 12px; }
+    .panel h3 { margin-top: 0; font-size: 1rem; color: var(--muted); }
+    .panel img { width: 100%; border-radius: 8px; display: block; }
+    table { width: 100%; border-collapse: collapse; margin-top: 20px; background: var(--card); border-radius: 12px; overflow: hidden; }
+    th, td { padding: 12px 16px; text-align: left; border-bottom: 1px solid #334155; }
+    th { color: var(--muted); font-size: 0.85rem; text-transform: uppercase; }
+    .badge { background: rgba(56, 189, 248, 0.15); color: var(--accent); padding: 4px 10px; border-radius: 999px; font-weight: 600; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>PCB Defect Detection (YOLOv8s)</h1>
+
+    <div class="controls">
+      <input type="file" id="fileInput" accept="image/*" />
+      <label>
+        Confidence: <strong id="confVal">0.25</strong>
+        <input type="range" id="confSlider" min="0.05" max="0.95" step="0.05" value="0.25" />
+      </label>
+      <button id="runBtn" onclick="runDetection()">Detect Defects</button>
+      <span id="status" style="color: var(--muted);"></span>
+    </div>
+
+    <div class="grid">
+      <div class="panel">
+        <h3>Original PCB Image</h3>
+        <img id="previewImg" alt="Upload an image to preview" />
+      </div>
+      <div class="panel">
+        <h3>Detected Defects</h3>
+        <img id="resultImg" alt="Annotated output will appear here" />
+      </div>
+    </div>
+
+    <table id="detTable" style="display:none;">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Defect Class</th>
+          <th>Confidence</th>
+          <th>Bounding Box (x1, y1, x2, y2)</th>
+        </tr>
+      </thead>
+      <tbody id="detBody"></tbody>
+    </table>
+  </div>
+
+  <script>
+    const fileInput = document.getElementById("fileInput");
+    const confSlider = document.getElementById("confSlider");
+    const confVal = document.getElementById("confVal");
+
+    confSlider.oninput = () => confVal.textContent = parseFloat(confSlider.value).toFixed(2);
+
+    fileInput.onchange = () => {
+      const file = fileInput.files[0];
+      if (file) document.getElementById("previewImg").src = URL.createObjectURL(file);
+    };
+
+    async function runDetection() {
+      const file = fileInput.files[0];
+      if (!file) { alert("Select a PCB image first."); return; }
+
+      const btn = document.getElementById("runBtn");
+      const status = document.getElementById("status");
+      btn.disabled = true;
+      status.textContent = "Running inference...";
+
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("conf", confSlider.value);
+
+      try {
+        const res = await fetch("/predict", { method: "POST", body: formData });
+        const data = await res.json();
+
+        document.getElementById("resultImg").src = data.annotated_image;
+        status.textContent = `Found ${data.count} defect(s)`;
+
+        const tbody = document.getElementById("detBody");
+        tbody.innerHTML = data.detections.map((d, i) => `
+          <tr>
+            <td>${i + 1}</td>
+            <td><span class="badge">${d.class}</span></td>
+            <td>${(d.confidence * 100).toFixed(1)}%</td>
+            <td>[${d.bbox.join(", ")}]</td>
+          </tr>
+        `).join("");
+        document.getElementById("detTable").style.display = data.count ? "table" : "none";
+      } catch (err) {
+        status.textContent = "Error running inference.";
+        console.error(err);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+  </script>
+</body>
+</html>
