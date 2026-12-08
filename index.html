@@ -1,115 +1,712 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PCB Defect Detection — YOLOv8s</title>
-  <style>
-    :root { --bg: #0f172a; --card: #1e293b; --accent: #38bdf8; --text: #f1f5f9; --muted: #94a3b8; }
-    body { font-family: system-ui, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 32px; }
-    .container { max-width: 1100px; margin: 0 auto; }
-    h1 { margin-top: 0; font-size: 1.6rem; }
-    .controls { background: var(--card); padding: 20px; border-radius: 12px; display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
-    input[type="file"] { color: var(--muted); }
-    button { background: var(--accent); color: #0f172a; border: none; padding: 10px 20px; border-radius: 8px; font-weight: 600; cursor: pointer; }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 24px; }
-    .panel { background: var(--card); padding: 16px; border-radius: 12px; }
-    .panel h3 { margin-top: 0; font-size: 1rem; color: var(--muted); }
-    .panel img { width: 100%; border-radius: 8px; display: block; }
-    table { width: 100%; border-collapse: collapse; margin-top: 20px; background: var(--card); border-radius: 12px; overflow: hidden; }
-    th, td { padding: 12px 16px; text-align: left; border-bottom: 1px solid #334155; }
-    th { color: var(--muted); font-size: 0.85rem; text-transform: uppercase; }
-    .badge { background: rgba(56, 189, 248, 0.15); color: var(--accent); padding: 4px 10px; border-radius: 999px; font-weight: 600; font-size: 0.85rem; }
-  </style>
-</head>
-<body>
-  <div class="container">
-    <h1>PCB Defect Detection (YOLOv8s)</h1>
-
-    <div class="controls">
-      <input type="file" id="fileInput" accept="image/*" />
-      <label>
-        Confidence: <strong id="confVal">0.25</strong>
-        <input type="range" id="confSlider" min="0.05" max="0.95" step="0.05" value="0.25" />
-      </label>
-      <button id="runBtn" onclick="runDetection()">Detect Defects</button>
-      <span id="status" style="color: var(--muted);"></span>
-    </div>
-
-    <div class="grid">
-      <div class="panel">
-        <h3>Original PCB Image</h3>
-        <img id="previewImg" alt="Upload an image to preview" />
-      </div>
-      <div class="panel">
-        <h3>Detected Defects</h3>
-        <img id="resultImg" alt="Annotated output will appear here" />
-      </div>
-    </div>
-
-    <table id="detTable" style="display:none;">
-      <thead>
-        <tr>
-          <th>#</th>
-          <th>Defect Class</th>
-          <th>Confidence</th>
-          <th>Bounding Box (x1, y1, x2, y2)</th>
-        </tr>
-      </thead>
-      <tbody id="detBody"></tbody>
-    </table>
-  </div>
-
-  <script>
-    const fileInput = document.getElementById("fileInput");
-    const confSlider = document.getElementById("confSlider");
-    const confVal = document.getElementById("confVal");
-
-    confSlider.oninput = () => confVal.textContent = parseFloat(confSlider.value).toFixed(2);
-
-    fileInput.onchange = () => {
-      const file = fileInput.files[0];
-      if (file) document.getElementById("previewImg").src = URL.createObjectURL(file);
-    };
-
-    async function runDetection() {
-      const file = fileInput.files[0];
-      if (!file) { alert("Select a PCB image first."); return; }
-
-      const btn = document.getElementById("runBtn");
-      const status = document.getElementById("status");
-      btn.disabled = true;
-      status.textContent = "Running inference...";
-
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("conf", confSlider.value);
-
-      try {
-        const res = await fetch("/predict", { method: "POST", body: formData });
-        const data = await res.json();
-
-        document.getElementById("resultImg").src = data.annotated_image;
-        status.textContent = `Found ${data.count} defect(s)`;
-
-        const tbody = document.getElementById("detBody");
-        tbody.innerHTML = data.detections.map((d, i) => `
-          <tr>
-            <td>${i + 1}</td>
-            <td><span class="badge">${d.class}</span></td>
-            <td>${(d.confidence * 100).toFixed(1)}%</td>
-            <td>[${d.bbox.join(", ")}]</td>
-          </tr>
-        `).join("");
-        document.getElementById("detTable").style.display = data.count ? "table" : "none";
-      } catch (err) {
-        status.textContent = "Error running inference.";
-        console.error(err);
-      } finally {
-        btn.disabled = false;
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Upload a PCB image and inspect detected board defects." />
+    <title>PCB Defect Inspector</title>
+    <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+    <style>
+      :root {
+        --mask: #0f4a3a; --mask-2: #1c6a55; --copper: #b9852c; --paper: #eaeee9; --card: #f7f9f6;
+        --ink: #14211c; --muted: #5c6b64; --line: #cdd6cf;
       }
-    }
-  </script>
-</body>
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 "Segoe UI", sans-serif; display: block; }
+      #root { max-width: none; margin: 0; padding: 0; text-align: left; }
+
+      .top { background: var(--mask); color: #eef5f0; padding: 28px 24px 24px; border-bottom: 4px solid var(--copper); }
+      .top h1 { margin: 0; font-size: clamp(26px, 4vw, 38px); line-height: 1.1; }
+      .top p { margin: 6px 0 0; color: #b9d3c6; max-width: 60ch; }
+
+      .layout { max-width: 1180px; margin: 0 auto; padding: 22px 16px 48px; display: grid; gap: 18px; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); }
+      @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+
+      .panel { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+      h2 { margin: 0 0 10px; font-size: 18px; }
+
+      .drop { display: grid; place-items: center; min-height: 300px; border: 2px dashed var(--mask-2); border-radius: 8px; text-align: center; padding: 20px; cursor: pointer; color: var(--muted); }
+      .drop.over { background: #dcebe3; }
+      .drop b { color: var(--mask); font-size: 20px; }
+      .canvas { width: 100%; height: auto; display: block; border-radius: 6px; background: #000; }
+
+      .photo-list { display: flex; gap: 10px; overflow-x: auto; padding: 12px 2px 4px; }
+      .photo-item { flex: 0 0 150px; display: grid; grid-template-columns: 44px minmax(0, 1fr); grid-template-rows: auto auto; gap: 2px 8px; align-items: center; padding: 7px; color: var(--ink); background: #fff; border: 1px solid var(--line); text-align: left; }
+      .photo-item.selected { border-color: var(--mask); box-shadow: 0 0 0 2px var(--mask); }
+      .photo-item img { grid-row: span 2; width: 44px; height: 44px; object-fit: cover; border-radius: 4px; }
+      .photo-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+      .photo-status { color: var(--muted); font-size: 11px; text-transform: capitalize; }
+      .photo-status.done { color: #17613a; }
+      .photo-status.error { color: #9a2a17; }
+      .result-file { margin: 0 0 8px; color: var(--muted); overflow-wrap: anywhere; font-size: 14px; }
+
+      .bar { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin-top: 12px; }
+      .bar label { font-weight: 600; }
+      input[type=range] { accent-color: var(--mask); width: 180px; }
+      button { font: 600 15px "Segoe UI", sans-serif; background: var(--mask); color: #fff; border: 0; border-radius: 6px; padding: 9px 16px; cursor: pointer; }
+      button:disabled { opacity: .5; cursor: not-allowed; }
+      button.ghost { background: transparent; color: var(--mask); border: 1px solid var(--mask); }
+      button:focus-visible, input:focus-visible, .drop:focus-visible { outline: 3px solid var(--copper); outline-offset: 2px; }
+      .msg { color: #9a2a17; font-weight: 600; margin-top: 8px; }
+      .model-note { color: var(--muted); font-size: 13px; margin-top: 8px; }
+
+      .verdict { margin: 0 0 12px; padding: 12px 14px; border-radius: 8px; font-weight: 700; font-size: 18px; background: #e4e9e5; color: var(--muted); }
+      .verdict.pass { background: #d6efdf; color: #17613a; }
+      .verdict.fail { background: #f8dcd6; color: #9a2a17; }
+
+      .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+      .chip { display: flex; align-items: center; gap: 8px; border: 1.5px solid var(--c); background: #fff; border-radius: 999px; padding: 5px 12px 5px 8px; font-size: 14px; color: var(--ink); }
+      .chip i { width: 14px; height: 14px; border-radius: 50%; background: var(--c); }
+      .chip span { background: var(--c); color: #fff; border-radius: 999px; padding: 0 8px; font-size: 13px; min-width: 22px; text-align: center; }
+      .chip.off { opacity: .4; background: transparent; }
+
+      table { width: 100%; border-collapse: collapse; font-size: 14px; }
+      th { text-align: left; color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--line); padding: 4px 6px; }
+      td { padding: 6px; border-bottom: 1px solid #e3e9e4; }
+      tr.row { cursor: pointer; }
+      tr.row:hover, tr.row.hl { background: #e3ece6; }
+      .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+      .bw { background: #dfe6e1; border-radius: 4px; height: 7px; width: 70px; display: inline-block; vertical-align: middle; }
+      .bw u { display: block; height: 100%; border-radius: 4px; background: var(--mask-2); }
+      .empty { color: var(--muted); }
+      .hidden { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <header class="top">
+        <h1>PCB Defect Inspector</h1>
+        <p>Upload a board photo. The model marks each defect and names its type, so you can decide pass or fail at a glance.</p>
+      </header>
+
+      <main class="layout">
+        <section class="panel">
+          <div id="dropZone" class="drop" tabindex="0" role="button">
+            <div><b>Drop PCB images here</b><br />or click to choose multiple images</div>
+          </div>
+
+          <canvas id="canvas" class="canvas hidden"></canvas>
+          <div id="photoList" class="photo-list hidden" aria-label="Selected photos"></div>
+
+          <input id="fileInput" type="file" accept="image/jpeg,image/png,image/webp,image/bmp" multiple hidden />
+
+          <div class="bar">
+            <label for="conf" id="confLabel">Confidence threshold: 0.25</label>
+            <input id="conf" type="range" min="0.05" max="0.9" step="0.05" value="0.25" />
+            <button id="detectBtn" type="button" disabled>Detect defects</button>
+            <button id="chooseBtn" type="button" class="ghost hidden">Choose photos</button>
+          </div>
+
+          <div id="modelNote" class="model-note">Loading YOLOv8s ONNX model…</div>
+          <div id="errorMsg" class="msg hidden" role="alert"></div>
+        </section>
+
+        <aside class="panel">
+          <h2>Result</h2>
+          <p id="resultFile" class="result-file hidden"></p>
+          <p id="verdict" class="verdict">No image checked yet.</p>
+
+          <div id="chips" class="chips"></div>
+
+          <table>
+            <thead><tr><th>Defect</th><th>Confidence</th></tr></thead>
+            <tbody id="detBody">
+              <tr><td colspan="2" class="empty">Detections will be listed here.</td></tr>
+            </tbody>
+          </table>
+        </aside>
+      </main>
+    </div>
+
+    <script>
+      const MODEL_URL = './best.onnx';
+      const LABELS_URL = './labels.json';
+      const MODEL_SIZE = 640;
+      const IOU_THRESHOLD = 0.45;
+      const MAX_DETECTIONS = 300;
+      const MIN_CACHE_CONF = 0.05;
+
+      const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+      const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/bmp']);
+
+      const COLORS = {
+        missing_hole: '#2563eb',
+        mouse_bite: '#d97706',
+        open_circuit: '#dc2626',
+        short: '#9333ea',
+        spur: '#0d9488',
+        spurious_copper: '#c026d3',
+      };
+
+      const NAMES = {
+        missing_hole: 'Missing hole',
+        mouse_bite: 'Mouse bite',
+        open_circuit: 'Open circuit',
+        short: 'Short',
+        spur: 'Spur',
+        spurious_copper: 'Spurious copper',
+      };
+
+      let CLASS_NAMES = [
+        'missing_hole',
+        'mouse_bite',
+        'open_circuit',
+        'short',
+        'spur',
+        'spurious_copper',
+      ];
+
+      function getClassName(className) {
+        return NAMES[className] || className.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+      }
+
+      // Configure ONNX Runtime Web for static hosting (GitHub Pages has no SharedArrayBuffer)
+      ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
+      ort.env.wasm.numThreads = 1;
+
+      // State
+      let nextPhotoId = 0;
+      let requestId = 0;
+      const objectUrls = new Set();
+      let photos = [];
+      let selectedPhotoId = null;
+      let hiddenClasses = new Set();
+      let highlightedIndex = -1;
+      let conf = 0.25;
+      let loading = false;
+      let modelSession = null;
+      let modelError = '';
+
+      // DOM refs
+      const dropZone = document.getElementById('dropZone');
+      const canvas = document.getElementById('canvas');
+      const photoListEl = document.getElementById('photoList');
+      const fileInput = document.getElementById('fileInput');
+      const confInput = document.getElementById('conf');
+      const confLabel = document.getElementById('confLabel');
+      const detectBtn = document.getElementById('detectBtn');
+      const chooseBtn = document.getElementById('chooseBtn');
+      const modelNote = document.getElementById('modelNote');
+      const errorMsg = document.getElementById('errorMsg');
+      const resultFile = document.getElementById('resultFile');
+      const verdictEl = document.getElementById('verdict');
+      const chipsEl = document.getElementById('chips');
+      const detBody = document.getElementById('detBody');
+
+      // Initialize ONNX model in the background on page load
+      const modelReadyPromise = (async () => {
+        try {
+          try {
+            const labelRes = await fetch(LABELS_URL);
+            if (labelRes.ok) {
+              const parsed = await labelRes.json();
+              if (Array.isArray(parsed) && parsed.length > 0) CLASS_NAMES = parsed;
+            }
+          } catch (_) {
+            // Fall back to built-in PCB defect class names
+          }
+
+          modelSession = await ort.InferenceSession.create(MODEL_URL, {
+            executionProviders: ['wasm'],
+            graphOptimizationLevel: 'all',
+          });
+          modelNote.textContent = 'Model ready (runs locally in your browser).';
+          render();
+          return modelSession;
+        } catch (err) {
+          console.error(err);
+          modelError = `Could not load ${MODEL_URL}: ${err.message}`;
+          modelNote.classList.add('hidden');
+          render();
+          throw err;
+        }
+      })();
+
+      // --- YOLOv8 ONNX inference helpers ---
+      function preprocess(img) {
+        const origW = img.naturalWidth;
+        const origH = img.naturalHeight;
+        const scale = Math.min(MODEL_SIZE / origW, MODEL_SIZE / origH);
+        const newW = Math.round(origW * scale);
+        const newH = Math.round(origH * scale);
+        const padX = Math.floor((MODEL_SIZE - newW) / 2);
+        const padY = Math.floor((MODEL_SIZE - newH) / 2);
+
+        const off = document.createElement('canvas');
+        off.width = MODEL_SIZE;
+        off.height = MODEL_SIZE;
+        const ctx = off.getContext('2d');
+        ctx.fillStyle = 'rgb(114, 114, 114)';
+        ctx.fillRect(0, 0, MODEL_SIZE, MODEL_SIZE);
+        ctx.drawImage(img, padX, padY, newW, newH);
+
+        const pixels = ctx.getImageData(0, 0, MODEL_SIZE, MODEL_SIZE).data;
+        const area = MODEL_SIZE * MODEL_SIZE;
+        const floatData = new Float32Array(3 * area);
+
+        for (let i = 0; i < area; i++) {
+          const p = i * 4;
+          floatData[i] = pixels[p] / 255.0;
+          floatData[area + i] = pixels[p + 1] / 255.0;
+          floatData[2 * area + i] = pixels[p + 2] / 255.0;
+        }
+
+        const tensor = new ort.Tensor('float32', floatData, [1, 3, MODEL_SIZE, MODEL_SIZE]);
+        return { tensor, scale, padX, padY, origW, origH };
+      }
+
+      function computeIoU(a, b) {
+        const x1 = Math.max(a[0], b[0]);
+        const y1 = Math.max(a[1], b[1]);
+        const x2 = Math.min(a[2], b[2]);
+        const y2 = Math.min(a[3], b[3]);
+        const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+        if (inter <= 0) return 0;
+        const areaA = Math.max(0, a[2] - a[0]) * Math.max(0, a[3] - a[1]);
+        const areaB = Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
+        return inter / (areaA + areaB - inter + 1e-6);
+      }
+
+      function runNms(candidates, confThresh) {
+        const filtered = candidates
+          .filter((d) => d.confidence >= confThresh)
+          .sort((a, b) => b.confidence - a.confidence);
+        const kept = [];
+        for (const det of filtered) {
+          let suppressed = false;
+          for (const k of kept) {
+            if (det.class === k.class && computeIoU(det.box, k.box) >= IOU_THRESHOLD) {
+              suppressed = true;
+              break;
+            }
+          }
+          if (!suppressed) {
+            kept.push(det);
+            if (kept.length >= MAX_DETECTIONS) break;
+          }
+        }
+        return kept;
+      }
+
+      function extractCandidates(outTensor, meta) {
+        const { scale, padX, padY, origW, origH } = meta;
+        const dims = outTensor.dims;
+        const data = outTensor.data;
+        const candidates = [];
+        const clamp = (v, max) => Math.max(0, Math.min(max, v));
+        const labelFor = (id) => CLASS_NAMES[id] ?? `class_${id}`;
+
+        if (dims.length === 3 && dims[2] === 6) {
+          const n = dims[1];
+          for (let i = 0; i < n; i++) {
+            const base = i * 6;
+            const score = data[base + 4];
+            if (score < MIN_CACHE_CONF) continue;
+            const classId = Math.round(data[base + 5]);
+            candidates.push({
+              class: labelFor(classId),
+              confidence: score,
+              box: [
+                clamp((data[base] - padX) / scale, origW),
+                clamp((data[base + 1] - padY) / scale, origH),
+                clamp((data[base + 2] - padX) / scale, origW),
+                clamp((data[base + 3] - padY) / scale, origH),
+              ],
+            });
+          }
+          return { candidates, preNms: false };
+        }
+
+        const numChannels = dims[1];
+        const numAnchors = dims[2];
+        const numClasses = numChannels - 4;
+
+        for (let i = 0; i < numAnchors; i++) {
+          let bestScore = -1;
+          let bestClass = -1;
+          for (let c = 0; c < numClasses; c++) {
+            const score = data[(4 + c) * numAnchors + i];
+            if (score > bestScore) {
+              bestScore = score;
+              bestClass = c;
+            }
+          }
+          if (bestScore < MIN_CACHE_CONF) continue;
+
+          const cx = data[i];
+          const cy = data[numAnchors + i];
+          const w = data[2 * numAnchors + i];
+          const h = data[3 * numAnchors + i];
+
+          candidates.push({
+            class: labelFor(bestClass),
+            confidence: bestScore,
+            box: [
+              clamp((cx - w / 2 - padX) / scale, origW),
+              clamp((cy - h / 2 - padY) / scale, origH),
+              clamp((cx + w / 2 - padX) / scale, origW),
+              clamp((cy + h / 2 - padY) / scale, origH),
+            ],
+          });
+        }
+
+        return { candidates, preNms: true };
+      }
+
+      async function inferImage(img) {
+        const session = modelSession || await modelReadyPromise;
+        const meta = preprocess(img);
+        const feeds = { [session.inputNames[0]]: meta.tensor };
+        const results = await session.run(feeds);
+        const outTensor = results[session.outputNames[0]];
+        return extractCandidates(outTensor, meta);
+      }
+
+      // --- Canvas drawing (matches pcb-defect-inspector App.jsx) ---
+      function drawCanvas() {
+        const photo = photos.find((item) => item.id === selectedPhotoId);
+        const img = photo?.img;
+        if (!img) {
+          canvas.classList.add('hidden');
+          return;
+        }
+        canvas.classList.remove('hidden');
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+
+        const dets = photo.detections || [];
+        const s = Math.max(canvas.width, canvas.height) / 900;
+        ctx.font = `600 ${Math.round(14 * s + 6)}px sans-serif`;
+
+        dets.forEach((d, i) => {
+          if (hiddenClasses.has(d.class)) return;
+          const [x1, y1, x2, y2] = d.box;
+          const c = COLORS[d.class] || '#fff';
+          ctx.strokeStyle = c;
+          ctx.lineWidth = (i === highlightedIndex ? 2 : 1) * Math.max(2, 2.5 * s);
+          ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+
+          const label = `${getClassName(d.class)} ${Math.round(d.confidence * 100)}%`;
+          const tw = ctx.measureText(label).width + 10 * s;
+          const th = 20 * s + 6;
+          const ty = y1 - th < 0 ? y1 : y1 - th;
+          ctx.fillStyle = c;
+          ctx.fillRect(x1, ty, tw, th);
+          ctx.fillStyle = '#fff';
+          ctx.fillText(label, x1 + 5 * s, ty + th - 6 * s - 2);
+        });
+      }
+
+      // --- UI rendering ---
+      function render() {
+        const photo = photos.find((item) => item.id === selectedPhotoId);
+        const img = photo?.img;
+        const dets = photo?.detections || [];
+
+        // Drop zone & buttons
+        dropZone.classList.toggle('hidden', photos.length > 0);
+        chooseBtn.classList.toggle('hidden', photos.length === 0);
+        confLabel.textContent = `Confidence threshold: ${conf.toFixed(2)}`;
+        confInput.disabled = loading;
+        detectBtn.disabled = !photos.some((item) => item.img) || loading;
+        detectBtn.textContent = loading ? 'Checking…' : 'Detect defects';
+
+        // Error message
+        const shownError = photo?.error || modelError;
+        if (shownError) {
+          errorMsg.textContent = shownError;
+          errorMsg.classList.remove('hidden');
+        } else {
+          errorMsg.classList.add('hidden');
+        }
+
+        // Photo strip
+        if (photos.length > 0) {
+          photoListEl.classList.remove('hidden');
+          photoListEl.innerHTML = '';
+          photos.forEach((item) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `photo-item ${item.id === selectedPhotoId ? 'selected' : ''}`;
+            btn.setAttribute('aria-pressed', String(item.id === selectedPhotoId));
+            btn.onclick = () => {
+              selectedPhotoId = item.id;
+              hiddenClasses = new Set();
+              highlightedIndex = -1;
+              render();
+            };
+
+            if (item.img) {
+              const thumb = document.createElement('img');
+              thumb.src = item.url;
+              thumb.alt = '';
+              btn.appendChild(thumb);
+            }
+            const nameSpan = document.createElement('span');
+            nameSpan.className = 'photo-name';
+            nameSpan.textContent = item.file.name;
+            btn.appendChild(nameSpan);
+
+            const statusSpan = document.createElement('span');
+            statusSpan.className = `photo-status ${item.status}`;
+            statusSpan.textContent = item.status;
+            btn.appendChild(statusSpan);
+
+            photoListEl.appendChild(btn);
+          });
+        } else {
+          photoListEl.classList.add('hidden');
+        }
+
+        // Canvas
+        drawCanvas();
+
+        // Result sidebar
+        if (photo) {
+          resultFile.textContent = photo.file.name;
+          resultFile.classList.remove('hidden');
+        } else {
+          resultFile.classList.add('hidden');
+        }
+
+        verdictEl.className = `verdict ${!img || photo?.status !== 'done' ? '' : dets.length ? 'fail' : 'pass'}`;
+        if (!img) {
+          verdictEl.textContent = 'No image checked yet.';
+        } else if (photo.status === 'loading' || photo.status === 'queued') {
+          verdictEl.textContent = 'Checking image…';
+        } else if (photo.status === 'error') {
+          verdictEl.textContent = 'Could not check this image.';
+        } else if (dets.length) {
+          verdictEl.textContent = `${dets.length} defect${dets.length > 1 ? 's' : ''} found`;
+        } else {
+          verdictEl.textContent = 'No defects found at this threshold';
+        }
+
+        // Defect class chips
+        const counts = {};
+        dets.forEach((d) => { counts[d.class] = (counts[d.class] || 0) + 1; });
+
+        chipsEl.innerHTML = '';
+        Object.keys(counts).forEach((k) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `chip ${hiddenClasses.has(k) ? 'off' : ''}`;
+          btn.style.setProperty('--c', COLORS[k] || '#64748b');
+          btn.setAttribute('aria-pressed', String(!hiddenClasses.has(k)));
+          btn.title = 'Show or hide this defect type';
+          btn.onclick = () => {
+            if (hiddenClasses.has(k)) hiddenClasses.delete(k);
+            else hiddenClasses.add(k);
+            render();
+          };
+
+          const dot = document.createElement('i');
+          const countBadge = document.createElement('span');
+          countBadge.textContent = String(counts[k]);
+          btn.appendChild(dot);
+          btn.appendChild(document.createTextNode(getClassName(k)));
+          btn.appendChild(countBadge);
+          chipsEl.appendChild(btn);
+        });
+
+        // Table rows
+        detBody.innerHTML = '';
+        if (dets.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 2;
+          td.className = 'empty';
+          td.textContent = photo?.status === 'done' ? 'No defects detected.' : 'Detections will be listed here.';
+          tr.appendChild(td);
+          detBody.appendChild(tr);
+        } else {
+          dets.forEach((d, i) => {
+            if (hiddenClasses.has(d.class)) return;
+            const tr = document.createElement('tr');
+            tr.className = `row ${i === highlightedIndex ? 'hl' : ''}`;
+            tr.onmouseenter = () => {
+              highlightedIndex = i;
+              tr.classList.add('hl');
+              drawCanvas();
+            };
+            tr.onmouseleave = () => {
+              highlightedIndex = -1;
+              tr.classList.remove('hl');
+              drawCanvas();
+            };
+
+            const tdClass = document.createElement('td');
+            const dot = document.createElement('span');
+            dot.className = 'dot';
+            dot.style.background = COLORS[d.class] || '#64748b';
+            tdClass.appendChild(dot);
+            tdClass.appendChild(document.createTextNode(getClassName(d.class)));
+
+            const tdConf = document.createElement('td');
+            const bw = document.createElement('span');
+            bw.className = 'bw';
+            const fill = document.createElement('u');
+            fill.style.width = `${d.confidence * 100}%`;
+            bw.appendChild(fill);
+            tdConf.appendChild(bw);
+            tdConf.appendChild(document.createTextNode(` ${(d.confidence * 100).toFixed(0)}%`));
+
+            tr.appendChild(tdClass);
+            tr.appendChild(tdConf);
+            detBody.appendChild(tr);
+          });
+        }
+      }
+
+      // --- Detection runner ---
+      async function detectPhotos(items, threshold, runId, forceReinfer = false) {
+        const readyPhotos = items.filter((item) => item.img && item.file);
+        if (!readyPhotos.length) {
+          loading = false;
+          render();
+          return;
+        }
+
+        // Fast path: if all ready photos already have cached ONNX candidates, re-threshold instantly
+        if (!forceReinfer && readyPhotos.every((item) => item.rawResult)) {
+          readyPhotos.forEach((item) => {
+            const { candidates, preNms } = item.rawResult;
+            item.detections = preNms
+              ? runNms(candidates, threshold)
+              : candidates.filter((d) => d.confidence >= threshold);
+            item.status = 'done';
+            item.error = '';
+          });
+          render();
+          return;
+        }
+
+        loading = true;
+        readyPhotos.forEach((item) => {
+          item.status = 'queued';
+          item.error = '';
+        });
+        render();
+
+        for (const item of readyPhotos) {
+          if (requestId !== runId) return;
+          item.status = 'loading';
+          item.error = '';
+          render();
+
+          // Yield a frame so UI updates to 'loading' before WASM inference runs
+          await new Promise((r) => setTimeout(r, 20));
+          if (requestId !== runId) return;
+
+          try {
+            const rawResult = await inferImage(item.img);
+            if (requestId !== runId) return;
+            item.rawResult = rawResult;
+            item.detections = rawResult.preNms
+              ? runNms(rawResult.candidates, threshold)
+              : rawResult.candidates.filter((d) => d.confidence >= threshold);
+            item.status = 'done';
+            item.error = '';
+          } catch (err) {
+            item.status = 'error';
+            item.error = `Detection failed: ${err.message}. Check that best.onnx is available.`;
+          }
+          render();
+        }
+
+        if (requestId === runId) {
+          loading = false;
+          render();
+        }
+      }
+
+      async function loadFiles(fileList) {
+        const selectedFiles = Array.from(fileList || []);
+        if (!selectedFiles.length) return;
+
+        const runId = ++requestId;
+        loading = true;
+        objectUrls.forEach((url) => URL.revokeObjectURL(url));
+        objectUrls.clear();
+
+        const loadedPhotos = await Promise.all(selectedFiles.map((file) => new Promise((resolve) => {
+          const id = nextPhotoId++;
+          if (!IMAGE_TYPES.has(file.type)) {
+            resolve({ id, file, img: null, detections: null, rawResult: null, status: 'error', error: 'Unsupported image type.' });
+            return;
+          }
+          if (file.size > MAX_UPLOAD_BYTES) {
+            resolve({ id, file, img: null, detections: null, rawResult: null, status: 'error', error: 'Image is larger than 10 MB.' });
+            return;
+          }
+          const url = URL.createObjectURL(file);
+          objectUrls.add(url);
+          const image = new Image();
+          image.onload = () => resolve({ id, file, img: image, url, detections: null, rawResult: null, status: 'queued', error: '' });
+          image.onerror = () => {
+            URL.revokeObjectURL(url);
+            objectUrls.delete(url);
+            resolve({ id, file, img: null, detections: null, rawResult: null, status: 'error', error: 'Could not read this image.' });
+          };
+          image.src = url;
+        })));
+
+        if (requestId !== runId) return;
+        photos = loadedPhotos;
+        const firstPhoto = loadedPhotos.find((item) => item.img) || loadedPhotos[0];
+        selectedPhotoId = firstPhoto?.id ?? null;
+        hiddenClasses = new Set();
+        highlightedIndex = -1;
+        render();
+
+        await detectPhotos(photos, conf, runId, true);
+      }
+
+      // --- Event bindings ---
+      dropZone.onclick = () => fileInput.click();
+      dropZone.onkeydown = (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          fileInput.click();
+        }
+      };
+      dropZone.ondragover = (e) => {
+        e.preventDefault();
+        dropZone.classList.add('over');
+      };
+      dropZone.ondragleave = () => dropZone.classList.remove('over');
+      dropZone.ondrop = (e) => {
+        e.preventDefault();
+        dropZone.classList.remove('over');
+        loadFiles(e.dataTransfer.files);
+      };
+
+      fileInput.onchange = (e) => {
+        loadFiles(e.target.files);
+        e.target.value = '';
+      };
+
+      chooseBtn.onclick = () => fileInput.click();
+
+      confInput.oninput = (e) => {
+        conf = +e.target.value;
+        confLabel.textContent = `Confidence threshold: ${conf.toFixed(2)}`;
+        // Instant re-thresholding if detections are already cached
+        if (photos.some((p) => p.rawResult)) {
+          detectPhotos(photos, conf, ++requestId, false);
+        }
+      };
+
+      detectBtn.onclick = () => detectPhotos(photos, conf, ++requestId, true);
+
+      window.addEventListener('beforeunload', () => {
+        objectUrls.forEach((url) => URL.revokeObjectURL(url));
+      });
+
+      render();
+    </script>
+  </body>
 </html>
